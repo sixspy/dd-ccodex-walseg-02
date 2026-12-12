@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS segment_files (
     path_label TEXT NOT NULL,
     byte_size INTEGER NOT NULL DEFAULT 0,
     page_count INTEGER NOT NULL DEFAULT 0,
+    rejected_pages INTEGER NOT NULL DEFAULT 0,
     formal_status TEXT NOT NULL DEFAULT 'draft',
     FOREIGN KEY(volume_id) REFERENCES segment_volumes(id),
     UNIQUE(volume_id, seg_no)
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
     operator_id INTEGER NOT NULL,
     volume_id INTEGER NOT NULL,
     source_name TEXT NOT NULL,
+    content_sha256 TEXT,
     state TEXT NOT NULL DEFAULT 'queued',
     good_pages INTEGER NOT NULL DEFAULT 0,
     bad_pages INTEGER NOT NULL DEFAULT 0,
@@ -65,6 +67,7 @@ CREATE TABLE IF NOT EXISTS ingest_page_rows (
     lsn INTEGER,
     verdict TEXT NOT NULL,
     error_code TEXT,
+    error_detail TEXT,
     preview_json TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY(job_id) REFERENCES ingest_jobs(id)
 );
@@ -86,7 +89,11 @@ CREATE TABLE IF NOT EXISTS quarantine_rows (
     page_index INTEGER NOT NULL,
     error_code TEXT NOT NULL,
     raw_hex TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     FOREIGN KEY(volume_id) REFERENCES segment_volumes(id)
 );
+
+CREATE INDEX IF NOT EXISTS ix_quarantine_volume_code
+    ON quarantine_rows(volume_id, error_code);
 """

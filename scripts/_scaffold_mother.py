@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import zlib
+from dataclasses import asdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +42,12 @@ TYPE_NAMES = {
     0x30: "segment_switch",
     0x40: "truncate_hint",
 }
+
+
+def _format_int_dict(mapping: dict[int, str]) -> str:
+    """把整数键字典渲染为合法 Python 字面量（json.dumps 会把键变成字符串）。"""
+    rows = [f"    0x{key:02X}: {value!r}," for key, value in mapping.items()]
+    return "{\n" + "\n".join(rows) + "\n}"
 
 
 def crc32_page(body: bytes) -> int:
@@ -78,6 +86,15 @@ def write_text(path: Path, content: str) -> None:
 
 
 def main() -> None:
+    # 本脚本是仓库的一次性引导器，内嵌的是初始骨架。切口 02 修复后，仓库源码
+    # 才是唯一权威实现；若无显式覆盖意图就重跑，会把修复覆盖回旧骨架，造成
+    # 「两套口径并行」。默认拒跑，避免误覆盖。
+    if os.environ.get("WALSEG_SCAFFOLD_FORCE") != "1":
+        raise SystemExit(
+            "refusing to overwrite authoritative sources; "
+            "set WALSEG_SCAFFOLD_FORCE=1 only if you intend to reset the scaffold"
+        )
+    snapshot = _snapshot_authoritative()
     write_requirements()
     write_docker()
     write_compose()
@@ -94,6 +111,7 @@ def main() -> None:
     write_static()
     write_fixtures()
     write_tests()
+    _restore_authoritative(snapshot)
     print("scaffold ok:", ROOT)
 
 
@@ -313,7 +331,7 @@ FOOTER_CRC_SIZE = 4
 FOOTER_CRC_OFFSET = PAGE_SIZE - FOOTER_CRC_SIZE
 MAX_TLV_PAYLOAD = FOOTER_CRC_OFFSET - HEADER_SIZE - 3
 
-RECORD_TYPE_NAMES = {json.dumps(TYPE_NAMES, ensure_ascii=False, indent=4)}
+RECORD_TYPE_NAMES = {_format_int_dict(TYPE_NAMES)}
 
 PAGE_TYPE_DATA = 0x01
 PAGE_TYPE_META = 0x02
@@ -1340,6 +1358,7 @@ def require_operator(token: str | None = Cookie(default=None, alias=SESSION_COOK
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, UploadFile
@@ -1365,7 +1384,7 @@ def create_app() -> FastAPI:
         return {"ok": True, "service": "walseg"}
 
     @app.post("/api/auth/login")
-  อasync def login(payload: dict):
+    async def login(payload: dict):
         login_name = str(payload.get("login", "")).strip()
         password = str(payload.get("password", ""))
         result = get_auth().login(login_name, password)
@@ -1436,7 +1455,7 @@ def create_app() -> FastAPI:
         if not ok_name:
             return {"ok": False, "message": name_or_msg}
         outcome = IngestPipeline(store).run(int(profile["id"]), vol_key, name_or_msg, raw, strict_crc=strict_crc)
-        return {"ok": True, "outcome": outcome.__dict__}
+        return {"ok": True, "outcome": asdict(outcome)}
 
     @app.get("/api/ingest/jobs/{job_key}")
     def ingest_job(job_key: str, profile: dict = Depends(require_operator)):
@@ -1530,16 +1549,19 @@ def write_static() -> None:
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>WAL 段实验室</title>
-  <link rel="stylesheet" href="/assets/walseg.css?v=1"/>
+  <link rel="stylesheet" href="/assets/walseg.css?v=2"/>
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
   <div id="app"></div>
-  <script src="/assets/views/segment_deck.js?v=1"></script>
-  <script src="/assets/views/ingest_lane.js?v=1"></script>
-  <script src="/assets/views/journal_rail.js?v=1"></script>
-  <script src="/assets/views/decode_bench.js?v=1"></script>
-  <script src="/assets/walseg.js?v=1"></script>
+  <script src="/assets/lib/wal_formatters.js?v=2"></script>
+  <script src="/assets/views/segment_deck.js?v=2"></script>
+  <script src="/assets/views/ingest_lane.js?v=2"></script>
+  <script src="/assets/views/journal_rail.js?v=2"></script>
+  <script src="/assets/views/decode_bench.js?v=2"></script>
+  <script src="/assets/views/volume_board.js?v=2"></script>
+  <script src="/assets/views/quarantine_shelf.js?v=2"></script>
+  <script src="/assets/walseg.js?v=2"></script>
 </body>
 </html>
 ''',
@@ -2072,6 +2094,65 @@ def test_slotbook_discover(client):
     assert "mix_read_quarantine" in slugs
 ''',
     )
+
+
+SNAPSHOT_TREES = ["backend", "static", "tests", "fixtures"]
+SNAPSHOT_FILES = ["README.md", "requirements.txt", "Dockerfile", "docker-compose.yml", "pytest.ini"]
+_SKIP_PARTS = {"__pycache__", ".pytest_cache", "data"}
+
+
+def _snapshot_authoritative() -> dict[str, bytes]:
+    """在任何写入之前，快照仓库现有实现。
+
+    生成器内嵌的模块文本只用于首次引导。仓库一旦已有实现，它才是唯一权威；
+    快照保证重跑脚手架不会把越界 TLV 的甲路径口径（以及 constants /
+    type_catalog 等模块）覆盖回旧骨架，避免实验台同时存在两套解码入卷规则。
+    在空目录上运行则快照为空，脚手架照常生成。
+    """
+    snap: dict[str, bytes] = {}
+    for rel in SNAPSHOT_FILES:
+        path = ROOT / rel
+        if path.is_file():
+            snap[rel] = path.read_bytes()
+    for tree in SNAPSHOT_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*"):
+            if not path.is_file():
+                continue
+            if any(part in _SKIP_PARTS for part in path.parts):
+                continue
+            snap[str(path.relative_to(ROOT))] = path.read_bytes()
+    return snap
+
+
+def _restore_authoritative(snapshot: dict[str, bytes]) -> None:
+    for rel, blob in snapshot.items():
+        path = ROOT / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(blob)
+
+
+def pack_page_with_overflow(epoch: int = 100, lsn: int = 7) -> bytes:
+    """构造单页越界样本：一条合规记录后接声明 600 字节的 TLV（页内仅余 468）。"""
+    buf = bytearray(PAGE_SIZE)
+    buf[0:4] = MAGIC
+    buf[4] = 1
+    buf[5] = 0
+    struct.pack_into("<I", buf, 6, epoch & 0xFFFFFFFF)
+    struct.pack_into("<Q", buf, 10, lsn & 0xFFFFFFFFFFFFFFFF)
+    off = 18
+    payload = b"tbl_account\x00id=1"
+    buf[off] = 0x10
+    struct.pack_into("<H", buf, off + 1, len(payload))
+    buf[off + 3:off + 3 + len(payload)] = payload
+    off += 3 + len(payload)
+    buf[off] = 0x10
+    struct.pack_into("<H", buf, off + 1, 600)
+    buf[off + 3:FOOTER_CRC_OFF] = b"A" * (FOOTER_CRC_OFF - off - 3)
+    struct.pack_into("<I", buf, FOOTER_CRC_OFF, crc32_page(bytes(buf[:FOOTER_CRC_OFF])))
+    return bytes(buf)
 
 
 if __name__ == "__main__":

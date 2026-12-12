@@ -16,7 +16,11 @@ def test_slotbook_discover(client):
     res = client.get("/api/slotbook/faults")
     items = res.json()["items"]
     assert len(items) == 15
-    assert all(item["wired"] is False for item in items)
     slugs = {item["slug"] for item in items}
     assert "torn_magic" in slugs
     assert "mix_read_quarantine" in slugs
+    # 仅 02 号切口（记录长度越出页界）按甲路径接线，其余仍为空桩。
+    wired = {item["slug"] for item in items if item["wired"]}
+    assert wired == {"len_past_page"}
+    len_cut = next(item for item in items if item["slug"] == "len_past_page")
+    assert len_cut["selected_path"] == "whole_page_reject"

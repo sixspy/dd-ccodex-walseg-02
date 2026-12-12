@@ -64,6 +64,17 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #2a3545; }
 .fault-card {
   border: 1px dashed #3a4a60; border-radius: 8px; padding: 10px; font-size: 0.82rem;
 }
+.slot-health {
+  border-left: 4px solid var(--muted);
+  padding: 8px 10px;
+  margin: 8px 0;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+.slot-health.tag-ok { border-left-color: var(--ok); }
+.slot-health.tag-bad { border-left-color: var(--danger); }
+.slot-health strong { margin-right: 4px; }
 
 .theme-line-0 { border-left: 3px solid hsl(0, 55%, 55%); padding-left: 8px; }
 .theme-line-1 { border-left: 3px solid hsl(23, 55%, 55%); padding-left: 8px; }

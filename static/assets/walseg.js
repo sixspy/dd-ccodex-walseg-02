@@ -6,6 +6,8 @@ createApp({
     WalsegIngestLane: window.WalsegIngestLane,
     WalsegJournalRail: window.WalsegJournalRail,
     WalsegDecodeBench: window.WalsegDecodeBench,
+    WalsegVolumeBoard: window.WalsegVolumeBoard,
+    WalsegQuarantineShelf: window.WalsegQuarantineShelf,
   },
   data() {
     return {
@@ -15,8 +17,11 @@ createApp({
       password: "walseg01",
       loginError: "",
       volumes: [],
+      cards: [],
       selectedVol: "",
       segments: [],
+      board: null,
+      quarantine: [],
       journal: [],
       faults: [],
       lastJob: null,
@@ -58,12 +63,25 @@ createApp({
       const res = await fetch("/api/volumes", { credentials: "include" });
       const data = await res.json();
       this.volumes = data.items || [];
+      const cards = await fetch("/api/volumes/board", { credentials: "include" });
+      const cardData = await cards.json();
+      this.cards = cardData.items || [];
     },
     async loadSegments() {
       if (!this.selectedVol) return;
       const res = await fetch("/api/volumes/" + encodeURIComponent(this.selectedVol) + "/segments", { credentials: "include" });
       const data = await res.json();
       this.segments = data.items || [];
+      await this.loadBoard();
+    },
+    async loadBoard() {
+      if (!this.selectedVol) { this.board = null; this.quarantine = []; return; }
+      const res = await fetch("/api/volumes/" + encodeURIComponent(this.selectedVol) + "/board", { credentials: "include" });
+      const data = await res.json();
+      this.board = data.ok ? data.board : null;
+      const q = await fetch("/api/quarantine/" + encodeURIComponent(this.selectedVol), { credentials: "include" });
+      const qData = await q.json();
+      this.quarantine = qData.ok ? (qData.items || []) : [];
     },
     async loadJournal() {
       const res = await fetch("/api/journal/recent", { credentials: "include" });
@@ -81,7 +99,10 @@ createApp({
     },
     async onIngested(outcome) {
       this.lastJob = outcome;
-      await Promise.all([this.loadVolumes(), this.loadSegments(), this.loadJournal()]);
+      await Promise.all([this.loadVolumes(), this.loadSegments(), this.loadJournal(), this.loadBoard()]);
+    },
+    async refreshAll() {
+      await Promise.all([this.loadVolumes(), this.loadSegments(), this.loadJournal(), this.loadBoard()]);
     },
     setView(name) { this.view = name; },
   },
@@ -94,15 +115,18 @@ createApp({
         <button :class="{active: view==='ingest'}" @click="setView('ingest')">投喂</button>
         <button :class="{active: view==='journal'}" @click="setView('journal')">日志</button>
         <button :class="{active: view==='decode'}" @click="setView('decode')">解码</button>
+        <button :class="{active: view==='quarantine'}" @click="setView('quarantine')">隔离廊</button>
       </nav>
     </header>
     <main class="main">
       <WalsegSegmentDeck v-show="view==='segments'" :volumes="volumes" :segments="segments"
-        :selected-vol="selectedVol" @select-vol="onSelectVol"/>
+        :board="board" :selected-vol="selectedVol" @select-vol="onSelectVol"/>
       <WalsegIngestLane v-show="view==='ingest'" :volumes="volumes" :selected-vol="selectedVol"
         :last-job="lastJob" @ingested="onIngested"/>
       <WalsegJournalRail v-show="view==='journal'" :entries="journal"/>
       <WalsegDecodeBench v-show="view==='decode'" :faults="faults"/>
+      <WalsegVolumeBoard v-show="view==='segments'" :cards="cards"/>
+      <WalsegQuarantineShelf v-show="view==='quarantine'" :items="quarantine" :vol-key="selectedVol"/>
     </main>
   </div>
   <div v-else class="login-box panel">

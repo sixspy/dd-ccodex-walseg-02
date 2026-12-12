@@ -2,23 +2,36 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
-
 from fastapi import Depends, FastAPI, File, Form, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from walseg.api.deps import get_auth, get_store, require_operator
-from walseg.ingest.pipeline import IngestPipeline
-from walseg.ingest.validators import validate_byte_length, validate_quota, validate_source_name
-from walseg.journal.replay import ReplayPlanner, format_journal_row
-from walseg.settings import SESSION_COOKIE, repo_root
-from walseg.slotbook.registry import discover_faults
-from walseg.store.repos import IngestRepo, QuarantineRepo, SegmentRepo, VolumeRepo
-from walseg.store.volume_stats import all_volume_cards, volume_dashboard
 from walseg.api.help_text import help_bundle
+from walseg.ingest.pipeline import IngestPipeline
+from walseg.ingest.validators import validate_byte_size, validate_source_name
+from walseg.journal.replay import ReplayPlanner, format_journal_row
+from walseg.settings import PREVIEW_MAX_PAGES, SESSION_COOKIE, repo_root
+from walseg.slotbook.registry import discover_faults
+from walseg.store.repos import IngestRepo, SegmentRepo, VolumeRepo
+from walseg.store.volume_stats import (
+    all_volume_cards,
+    quarantine_breakdown,
+    quarantine_details,
+    volume_dashboard,
+)
+from walseg.wal.policy import PAGE_OVERFLOW_ERROR, PAGE_OVERFLOW_POLICY
+from walseg.wal.presentation import build_decode_summary
 from walseg.wal.record_lexicon import export_flat, lexicon_stats
-from walseg.wal.segment_scan import scan_segment_bytes, scan_to_api
+from walseg.wal.segment_scan import iter_page_rows_from_stream, row_to_api
+
+
+def _stream_size(stream) -> int:
+    pos = stream.tell()
+    stream.seek(0, 2)
+    size = stream.tell()
+    stream.seek(pos)
+    return size
 
 
 def create_app() -> FastAPI:
@@ -65,7 +78,6 @@ def create_app() -> FastAPI:
             return {"ok": False, "message": "段卷不存在"}
         segs = SegmentRepo(store).list_for_volume(int(vol["id"]))
         return {"ok": True, "items": segs}
-
     @app.get("/api/journal/recent")
     def journal_recent(profile: dict = Depends(require_operator)):
         store = get_store()
@@ -78,8 +90,13 @@ def create_app() -> FastAPI:
         vol = VolumeRepo(store).by_key(vol_key)
         if vol is None:
             return {"ok": False, "message": "段卷不存在"}
-        rows = QuarantineRepo(store).list_for_volume(int(vol["id"]))
-        return {"ok": True, "items": rows}
+        rows = quarantine_details(store, vol_key)
+        return {
+            "ok": True,
+            "items": rows,
+            "breakdown": quarantine_breakdown(store, vol_key),
+            "policy": PAGE_OVERFLOW_POLICY,
+        }
 
     @app.post("/api/ingest/upload")
     async def ingest_upload(
@@ -93,19 +110,26 @@ def create_app() -> FastAPI:
         vol = VolumeRepo(store).by_key(vol_key)
         if vol is None:
             return {"ok": False, "message": "段卷不存在"}
-        raw = await file.read()
-        ok_len, msg = validate_byte_length(raw)
+        stream = file.file
+        size = _stream_size(stream)
+        ok_len, msg = validate_byte_size(size)
         if not ok_len:
             return {"ok": False, "message": msg}
-        pages = len(raw) // 512
-        ok_quota, quota_msg = validate_quota(int(vol["used_pages"]), int(vol["quota_pages"]), pages)
-        if not ok_quota:
-            return {"ok": False, "message": quota_msg}
+        # 配额由流水线按「好页」核计：越界/坏页不占正式段卷配额，
+        # 不能在入口按原始页数一刀切拒投，否则越界样本会被误报为配额不足。
         ok_name, name_or_msg = validate_source_name(source_name)
         if not ok_name:
             return {"ok": False, "message": name_or_msg}
-        outcome = IngestPipeline(store).run(int(profile["id"]), vol_key, name_or_msg, raw, strict_crc=strict_crc)
-        return {"ok": True, "outcome": asdict(outcome)}
+        # 直接流式消费上传临时文件，不把整段字节读进内存。
+        outcome = IngestPipeline(store).run(
+            int(profile["id"]),
+            vol_key,
+            name_or_msg,
+            stream,
+            size,
+            strict_crc=strict_crc,
+        )
+        return {"ok": True, "outcome": outcome.to_api()}
 
     @app.get("/api/ingest/jobs/{job_key}")
     def ingest_job(job_key: str, profile: dict = Depends(require_operator)):
@@ -116,9 +140,43 @@ def create_app() -> FastAPI:
 
     @app.post("/api/decode/preview")
     async def decode_preview(file: UploadFile = File(...), profile: dict = Depends(require_operator)):
-        raw = await file.read()
-        rows = scan_segment_bytes(raw, strict_crc=True)
-        return {"ok": True, "pages": scan_to_api(rows)}
+        stream = file.file
+        # 流式逐页产出，且只回显前 PREVIEW_MAX_PAGES 页，风暴样本不整段落内存。
+        # 统计（健康条）必须覆盖全部页，不能只统计回显的那几页。
+        pages: list[dict] = []
+        total = 0
+        ok_pages = 0
+        rejected_pages = 0
+        overflow_pages = 0
+        truncated = False
+        for row in iter_page_rows_from_stream(stream, strict_crc=True):
+            total += 1
+            if row.ok:
+                ok_pages += 1
+            else:
+                rejected_pages += 1
+                if row.code == PAGE_OVERFLOW_ERROR:
+                    overflow_pages += 1
+            if len(pages) < PREVIEW_MAX_PAGES:
+                pages.append(row_to_api(row))
+            else:
+                truncated = True
+            row.page = None  # 及时释放已回显页的原始字节
+            row.raw = b""
+        summary = build_decode_summary(
+            total=total,
+            ok_pages=ok_pages,
+            rejected_pages=rejected_pages,
+            overflow_pages=overflow_pages,
+        )
+        return {
+            "ok": True,
+            "pages": pages,
+            "total_pages": total,
+            "truncated": truncated,
+            "summary": summary,
+            "policy": PAGE_OVERFLOW_POLICY,
+        }
 
     @app.get("/api/slotbook/faults")
     def slotbook_faults(profile: dict = Depends(require_operator)):

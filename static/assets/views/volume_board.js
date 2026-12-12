@@ -12,6 +12,17 @@ window.WalsegVolumeBoard = {
       if (ratio >= 0.85) return "tag-warn";
       return "tag-ok";
     },
+    healthClass(card) {
+      const st = card.slot_health && card.slot_health.state;
+      if (st === "ok") return "tag-ok";
+      if (st === "empty") return "muted";
+      return "tag-bad";
+    },
+    healthText(card) {
+      const h = card.slot_health;
+      if (!h) return "页槽状态未知";
+      return h.label + (h.detail ? " · " + h.detail : "");
+    },
   },
   template: `
   <section class="panel">
@@ -21,7 +32,9 @@ window.WalsegVolumeBoard = {
         <strong>{{ c.vol_key }}</strong>
         <div class="muted">分片 {{ c.shard_id }} · {{ c.status }}</div>
         <div :class="stateClass(c)">{{ quotaLabel(c) }}</div>
+        <div :class="healthClass(c)">页槽健康条：{{ healthText(c) }}</div>
         <div class="muted">段 {{ c.segment_count }} · 隔离 {{ c.quarantine_rows }}</div>
+        <div class="muted" v-if="c.overflow_quarantine_rows">越界隔离 {{ c.overflow_quarantine_rows }} 行 · 口径 {{ c.policy }}</div>
         <div class="muted">{{ c.note }}</div>
       </div>
     </div>

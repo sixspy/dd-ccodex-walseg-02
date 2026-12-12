@@ -1,4 +1,8 @@
-"""定长页打包与解析。"""
+"""定长页打包与解析。
+
+编码侧拒绝任何超页记录；解码侧一旦发现 TLV 声明长度穿出页界，整页报
+``LEN_PAST_PAGE`` 且不返回任何已解析前缀（甲路径，见 :mod:`walseg.wal.policy`）。
+"""
 
 from __future__ import annotations
 
@@ -34,10 +38,11 @@ class WalPage:
 
 
 class PageCodecError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, details: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.details: dict = dict(details or {})
 
 
 def parse_header(page: bytes) -> PageHeader:
@@ -86,7 +91,7 @@ def decode_page(page: bytes, strict_crc: bool = True) -> WalPage:
     try:
         records = iter_records(page)
     except TlvError as exc:
-        raise PageCodecError(exc.code, exc.message) from exc
+        raise PageCodecError(exc.code, exc.message, details=exc.details) from exc
     for rec in records:
         if rec.rtype not in RECORD_TYPE_NAMES and rec.rtype not in (0x00, 0xFF):
             raise PageCodecError("TYPE_UNREG", f"未登记记录类型 0x{rec.rtype:02x}")

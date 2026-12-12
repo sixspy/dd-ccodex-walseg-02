@@ -114,7 +114,10 @@ def inspect_tlv_region(page: bytes) -> list[InspectFinding]:
 
 
 def _scan_payload_holes(page: bytes, start: int, end: int) -> list[tuple[int, int]]:
-    """查找 TLV 区段之间的零空洞（简化探针）。"""
+    """查找 TLV 区段之间的零空洞（简化探针）。
+
+    页尾零填充（type=0 且 length=0）是定长页的合法剩余空间，不是空洞。
+    """
     holes: list[tuple[int, int]] = []
     off = start
     while off < end:
@@ -122,6 +125,10 @@ def _scan_payload_holes(page: bytes, start: int, end: int) -> list[tuple[int, in
             hole_start = off
             while off < end and page[off] == 0:
                 off += 1
+            length = struct.unpack_from("<H", page, hole_start + 1)[0] if hole_start + 3 <= end else 0
+            # 两个零字节起始且长度为零 = 记录区结束后的填充。
+            if off >= end and length == 0:
+                break
             holes.append((hole_start, off - hole_start))
         else:
             if off + 3 > end:

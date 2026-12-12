@@ -6,14 +6,19 @@ from walseg.wal.constants import PAGE_SIZE
 
 
 def validate_byte_length(data: bytes) -> tuple[bool, str]:
-    if len(data) == 0:
+    return validate_byte_size(len(data))
+
+
+def validate_byte_size(size: int) -> tuple[bool, str]:
+    if size == 0:
         return False, "空载荷"
-    if len(data) % PAGE_SIZE != 0:
-        return False, f"字节数 {len(data)} 不是 {PAGE_SIZE} 的整数倍"
+    if size % PAGE_SIZE != 0:
+        return False, f"字节数 {size} 不是 {PAGE_SIZE} 的整数倍"
     return True, ""
 
 
 def validate_quota(used_pages: int, quota_pages: int, incoming_pages: int) -> tuple[bool, str]:
+    """按好页核计：越界/坏页不占正式段卷配额。"""
     if used_pages + incoming_pages > quota_pages:
         return False, "段卷配额将超限"
     return True, ""

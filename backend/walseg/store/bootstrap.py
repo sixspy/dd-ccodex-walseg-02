@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 from walseg.settings import fixtures_dir
 from walseg.store.repos import (

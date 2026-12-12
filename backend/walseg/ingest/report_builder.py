@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from walseg.wal.page_inspector import phrase_for
+from walseg.wal.policy import PAGE_OVERFLOW_ERROR, PAGE_OVERFLOW_POLICY
 
 
 @dataclass(slots=True)
@@ -16,6 +17,7 @@ class PageVerdictLine:
     error_code: str | None
     lsn: int | None
     record_count: int
+    error_detail: str | None = None
 
 
 def parse_preview_json(raw: str) -> list[dict[str, Any]]:
@@ -39,6 +41,7 @@ def summarize_job_pages(pages: list[dict[str, Any]]) -> list[PageVerdictLine]:
                 error_code=row.get("error_code"),
                 lsn=row.get("lsn"),
                 record_count=len(preview),
+                error_detail=row.get("error_detail"),
             )
         )
     return lines
@@ -56,12 +59,16 @@ def build_job_narrative(job: dict[str, Any]) -> dict[str, Any]:
     tips: list[str] = []
     for code, count in sorted(codes.items()):
         tips.append(f"{code} ×{count}：{phrase_for(code)}")
+    overflow = codes.get(PAGE_OVERFLOW_ERROR, 0)
     return {
         "job_key": job.get("job_key"),
         "state": job.get("state"),
         "source_name": job.get("source_name"),
+        "policy": PAGE_OVERFLOW_POLICY,
         "accept_pages": accept,
         "reject_pages": reject,
+        "overflow_pages": overflow,
+        "formal_pages_written": 0 if overflow else accept,
         "error_breakdown": codes,
         "operator_tips": tips,
         "page_lines": [
@@ -69,6 +76,7 @@ def build_job_narrative(job: dict[str, Any]) -> dict[str, Any]:
                 "page_index": line.page_index,
                 "verdict": line.verdict,
                 "error_code": line.error_code,
+                "error_detail": line.error_detail,
                 "lsn": line.lsn,
                 "record_count": line.record_count,
             }
@@ -98,6 +106,8 @@ _OPERATOR_PLAYBOOK: list[str] = [
     "journal 中 ingest 行摘要含 good/total 便于回放审计",
     "种子段仅占演示卷，勿与生产卷混拷",
     "双页样本来自 fixtures/pages 目录便于 pytest 对照",
+    "单条 TLV 声明长度穿出页界时整批投喂作废，正式段卷零增",
+    "越界 TLV 记录在解码预览与页槽健康条中均须显示为异常",
 ]
 
 
@@ -119,5 +129,5 @@ def extended_playbook() -> list[dict[str, str]]:
 
 
 def _topic_for_idx(idx: int) -> str:
-    topics = ["投喂", "CRC", "实验室", "重复源", "状态", "配额", "隔离", "日志", "种子", "夹具"]
+    topics = ["投喂", "CRC", "实验室", "重复源", "状态", "配额", "隔离", "日志", "种子", "夹具", "越界", "健康条"]
     return topics[idx % len(topics)]
